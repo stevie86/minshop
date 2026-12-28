@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { getConfig } from '../../config';
 import demoSql from '../../../seed-demo.sql?raw';
 
 /**
@@ -25,9 +26,40 @@ export async function catalogIsEmpty(db: D1Database): Promise<boolean> {
   return (row?.n ?? 0) === 0;
 }
 
-/** Load the demo catalog into D1. Idempotent (guarded inserts); runs in one batch. */
-export async function seedDemoCatalog(db: D1Database): Promise<void> {
+/** Load the demo catalog into D1. Idempotent (guarded inserts); runs in one batch.
+ * Stamps the store-wide currency on the demo products afterward — seed SQL omits
+ * currency and would otherwise inherit the schema default (`usd`). Only the known
+ * demo slugs are updated, so existing merchant products are never touched.
+ *
+ * Pass `currency` explicitly in tests to avoid importing the Cloudflare runtime.
+ */
+export async function seedDemoCatalog(
+  db: D1Database,
+  currency = getConfig().currency,
+): Promise<void> {
   const stmts = statements(demoSql);
   if (stmts.length === 0) return;
   await db.batch(stmts.map((s) => db.prepare(s)));
+  currency = currency.toLowerCase();
+  // Scope the UPDATE to the 30 known demo slugs only — never overwrite
+  // currency on products the merchant already created.
+  const demoSlugs = [
+    'merino-wool-beanie', 'canvas-tote-bag', 'organic-cotton-tee',
+    'linen-button-up-shirt', 'wool-crew-socks',
+    'cast-iron-skillet', 'pour-over-coffee-set', 'acacia-cutting-board',
+    'stainless-french-press', 'matte-flatware-set',
+    'insulated-water-bottle', 'packable-down-jacket', 'trail-daypack',
+    'enamel-camp-mug', 'merino-hiking-socks',
+    'wireless-earbuds', 'bamboo-wireless-charger', 'mechanical-keyboard',
+    'bluetooth-speaker', 'usb-c-desk-hub',
+    'linen-throw-blanket', 'ceramic-table-lamp', 'soy-candle',
+    'seagrass-basket', 'stoneware-plant-pot',
+    'leather-notebook', 'brass-fountain-pen', 'sticky-notes-set',
+    'walnut-desk-organizer', 'linen-hardcover-journal',
+  ];
+  const placeholders = demoSlugs.map(() => '?').join(',');
+  await db
+    .prepare(`UPDATE products SET currency = ? WHERE slug IN (${placeholders})`)
+    .bind(currency, ...demoSlugs)
+    .run();
 }
